@@ -1,0 +1,213 @@
+---
+title: "HW4"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    number_sections: true
+    code_folding: show
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 7, fig.height = 5)
+```
+
+# Introduction
+
+Short description of the aim: DESeq2 differential expression, ORA and GSEA
+on airway smooth muscle cells (GSE52778). Samples: 4 donors x 4 conditions.
+
+# Setup and data
+
+```{r libraries}
+library(DESeq2)
+library(tximport)
+library(org.Hs.eg.db)
+library(ggplot2)
+library(pheatmap)
+set.seed(1)
+```
+
+## Provided count matrix and metadata
+
+```{r load-provided}
+prov <- read.delim("provided/DEG_data_lung_V2.tsv", row.names = 1)
+meta <- read.delim("input/metadata_provided.tsv", row.names = 1)
+
+all(rownames(meta) == colnames(prov))
+dim(prov)
+```
+
+The matrix has `r nrow(prov)` genes (Entrez IDs) and `r ncol(prov)` samples.
+Metadata rows are in the same order as matrix columns (checked above).
+
+## Checking the sample conditions
+
+Condition labels come from the GEO sample titles. I checked them with
+glucocorticoid-response genes, which should be high only in
+dexamethasone-treated samples.
+
+```{r marker-genes}
+genes <- c("2289", "83716", "1831")
+mapIds(org.Hs.eg.db, keys = genes, keytype = "ENTREZID", column = "SYMBOL")
+
+knitr::kable(cbind(meta[, c("donor", "treatment_geo")], t(prov[genes, ])),
+             caption = "Raw counts of FKBP5 (2289), CRISPLD2 (83716) and TSC22D3 (1831)")
+```
+
+Observation: GEO labels agree with the data for donors N61311 and N061011.
+For donors N052611 and N080611, the samples labelled `Alb` (GSM1275868,
+GSM1275872) have a strong dexamethasone response and the samples labelled
+`Alb_Dex` (GSM1275869, GSM1275873) do not. The cause is unknown (possible
+label or column swap). Untreated and Dex samples are consistent with GEO in
+all four donors, so this does not affect the differential expression part.
+
+# Data integration and exploratory analysis
+
+## HW3 featureCounts -> Entrez ID
+
+```{r fc-to-entrez}
+fc <- read.delim("input/featurecounts_counts.tsv", row.names = 1)
+dim(fc)
+colSums(fc) / 1e6
+
+ens <- sub("\\..*", "", rownames(fc))
+entrez <- mapIds(org.Hs.eg.db, keys = ens, keytype = "ENSEMBL",
+                 column = "ENTREZID", multiVals = "first")
+
+sum(is.na(entrez))
+sum(duplicated(entrez[!is.na(entrez)]))
+
+keep <- !is.na(entrez)
+fc_entrez <- rowsum(fc[keep, ], group = entrez[keep])
+
+dim(fc_entrez)
+sum(rownames(prov) %in% rownames(fc_entrez))
+
+colSums(fc_entrez) / colSums(fc)
+
+missing_ids <- setdiff(rownames(prov), rownames(fc_entrez))
+length(missing_ids)
+sum(prov[missing_ids, ]) / sum(prov)
+
+sym <- mapIds(org.Hs.eg.db, keys = missing_ids, keytype = "ENTREZID",
+              column = "SYMBOL")
+sum(grepl("^LOC", sym))
+head(sym, 10)
+```
+
+Decisions: Ensembl version suffix removed; genes without Entrez ID dropped;
+Ensembl IDs sharing one Entrez ID summed.
+
+## HW3 kallisto -> gene level (tximport)
+
+```{r kallisto-tximport}
+samples <- c("N61311_untreated", "N61311_dexamethasone",
+             "N052611_albuterol", "N061011_untreated")
+files <- file.path("input/kallisto", samples, "abundance.tsv")
+names(files) <- samples
+
+tx_ids <- read.delim(files[1])$target_id
+tx2gene <- data.frame(
+  TXNAME = tx_ids,
+  GENEID = sapply(strsplit(tx_ids, "|", fixed = TRUE), `[`, 2)
+)
+head(tx2gene, 3)
+
+txi <- tximport(files, type = "kallisto", tx2gene = tx2gene,
+                dropInfReps = TRUE)
+dim(txi$counts)
+colSums(txi$counts) / 1e6
+
+ens_k <- sub("\\..*", "", rownames(txi$counts))
+entrez_k <- mapIds(org.Hs.eg.db, keys = ens_k, keytype = "ENSEMBL",
+                   column = "ENTREZID", multiVals = "first")
+sum(is.na(entrez_k))
+keep_k <- !is.na(entrez_k)
+kal_entrez <- rowsum(txi$counts[keep_k, ], group = entrez_k[keep_k])
+dim(kal_entrez)
+```
+
+```{r kallisto-to-entrez}
+ens_k <- sub("\\..*", "", rownames(txi$counts))
+entrez_k <- mapIds(org.Hs.eg.db, keys = ens_k, keytype = "ENSEMBL",
+                   column = "ENTREZID", multiVals = "first")
+sum(is.na(entrez_k))
+keep_k <- !is.na(entrez_k)
+kal_entrez <- rowsum(txi$counts[keep_k, ], group = entrez_k[keep_k])
+dim(kal_entrez)
+```
+
+## Combined 24-profile matrix
+
+```{r combined-matrix}
+common <- Reduce(intersect, list(rownames(prov),
+                                 rownames(fc_entrez),
+                                 rownames(kal_entrez)))
+length(common)
+
+fc_part <- as.matrix(fc_entrez[common, ])
+colnames(fc_part) <- paste0(colnames(fc_part), "_featureCounts")
+
+kal_part <- round(kal_entrez[common, ])
+colnames(kal_part) <- paste0(colnames(kal_part), "_kallisto")
+
+all24 <- cbind(as.matrix(prov[common, ]), fc_part, kal_part)
+dim(all24)
+colnames(all24)
+
+```
+
+
+## Agreement between quantification methods
+
+TODO (2-3 metrics: library size, number of expressed genes, top genes)
+
+## Normalization, sample correlations and PCA
+
+TODO
+
+## Interpretation
+
+TODO (clustering, PC1/PC2 variance, outliers, effect of method, quality)
+
+# Differential expression: dexamethasone vs control
+
+## Biological question and design
+
+TODO
+
+## DESeq2
+
+TODO
+
+## Results and DEG criteria
+
+TODO
+
+## Visualizations
+
+### Volcano plot
+### Heatmap
+### Boxplots of selected genes
+
+TODO
+
+## Limitations
+
+TODO
+
+# Functional enrichment analysis
+
+## ORA (GO Biological Process)
+TODO
+
+## GSEA (MSigDB Hallmark)
+TODO
+
+## ORA vs GSEA
+TODO
+
