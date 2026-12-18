@@ -3,3 +3,9 @@ logs/
 .snakemake/
 results/
 tmp/
+HW4/provided/
+HW4/input/kallisto
+*.h5
+.Rproj.user/
+.Rhistory
+.RData
