@@ -15,10 +15,8 @@ knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
                       fig.width = 7, fig.height = 5)
 ```
 
-# Introduction
-
-Short description of the aim: DESeq2 differential expression, ORA and GSEA
-on airway smooth muscle cells (GSE52778). Samples: 4 donors x 4 conditions.
+Analysis of GSE52778. The provided matrix uses Entrez IDs, so HW3 results (GENCODE, Ensembl IDs) were converted to Entrez IDs.
+Repository: https://github.com/emilis333/HW3
 
 # Setup and data
 
@@ -38,17 +36,11 @@ prov <- read.delim("provided/DEG_data_lung_V2.tsv", row.names = 1)
 meta <- read.delim("input/metadata_provided.tsv", row.names = 1)
 
 all(rownames(meta) == colnames(prov))
-dim(prov)
 ```
 
-The matrix has `r nrow(prov)` genes (Entrez IDs) and `r ncol(prov)` samples.
-Metadata rows are in the same order as matrix columns (checked above).
+The matrix has 39376 genes (Entrez IDs) and 16 samples. Metadata rows are in the same order as matrix columns.
 
-## Checking the sample conditions
-
-Condition labels come from the GEO sample titles. I checked them with
-glucocorticoid-response genes, which should be high only in
-dexamethasone-treated samples.
+## sample condition check
 
 ```{r marker-genes}
 genes <- c("2289", "83716", "1831")
@@ -58,21 +50,14 @@ knitr::kable(cbind(meta[, c("donor", "treatment_geo")], t(prov[genes, ])),
              caption = "Raw counts of FKBP5 (2289), CRISPLD2 (83716) and TSC22D3 (1831)")
 ```
 
-Observation: GEO labels agree with the data for donors N61311 and N061011.
-For donors N052611 and N080611, the samples labelled `Alb` (GSM1275868,
-GSM1275872) have a strong dexamethasone response and the samples labelled
-`Alb_Dex` (GSM1275869, GSM1275873) do not. The cause is unknown (possible
-label or column swap). Untreated and Dex samples are consistent with GEO in
-all four donors, so this does not affect the differential expression part.
+Donors N61311 and N061011 match the data. For N052611 and N080611, GSM1275868 and GSM1275872 (Alb) have high counts and GSM1275869 and GSM1275873 (Alb_Dex) low counts. The cause is unknown. Untreated and Dex samples match their labels in all donors, so the DE analysis is not effected.
 
 # Data integration and exploratory analysis
 
-## HW3 featureCounts -> Entrez ID
+## HW3 featureCounts to Entrez ID
 
 ```{r fc-to-entrez}
 fc <- read.delim("input/featurecounts_counts.tsv", row.names = 1)
-dim(fc)
-colSums(fc) / 1e6
 
 ens <- sub("\\..*", "", rownames(fc))
 entrez <- mapIds(org.Hs.eg.db, keys = ens, keytype = "ENSEMBL",
@@ -83,26 +68,14 @@ sum(duplicated(entrez[!is.na(entrez)]))
 
 keep <- !is.na(entrez)
 fc_entrez <- rowsum(fc[keep, ], group = entrez[keep])
-
 dim(fc_entrez)
-sum(rownames(prov) %in% rownames(fc_entrez))
-
-colSums(fc_entrez) / colSums(fc)
-
-missing_ids <- setdiff(rownames(prov), rownames(fc_entrez))
-length(missing_ids)
-sum(prov[missing_ids, ]) / sum(prov)
-
-sym <- mapIds(org.Hs.eg.db, keys = missing_ids, keytype = "ENTREZID",
-              column = "SYMBOL")
-sum(grepl("^LOC", sym))
-head(sym, 10)
 ```
 
-Decisions: Ensembl version suffix removed; genes without Entrez ID dropped;
-Ensembl IDs sharing one Entrez ID summed.
+Decisions: the Ensembl version suffix was removed, genes without an Entrez ID were dropped, Ensembl IDs sharing one Entrez ID were summed.
 
-## HW3 kallisto -> gene level (tximport)
+## HW3 kallisto to gene level (tximport)
+
+gene ID (2nd field) was used to build the transcript to gene table. Bootstrap replicates were not used, only `est_counts`.
 
 ```{r kallisto-tximport}
 samples <- c("N61311_untreated", "N61311_dexamethasone",
@@ -115,20 +88,9 @@ tx2gene <- data.frame(
   TXNAME = tx_ids,
   GENEID = sapply(strsplit(tx_ids, "|", fixed = TRUE), `[`, 2)
 )
-head(tx2gene, 3)
 
 txi <- tximport(files, type = "kallisto", tx2gene = tx2gene,
                 dropInfReps = TRUE)
-dim(txi$counts)
-colSums(txi$counts) / 1e6
-
-ens_k <- sub("\\..*", "", rownames(txi$counts))
-entrez_k <- mapIds(org.Hs.eg.db, keys = ens_k, keytype = "ENSEMBL",
-                   column = "ENTREZID", multiVals = "first")
-sum(is.na(entrez_k))
-keep_k <- !is.na(entrez_k)
-kal_entrez <- rowsum(txi$counts[keep_k, ], group = entrez_k[keep_k])
-dim(kal_entrez)
 ```
 
 ```{r kallisto-to-entrez}
@@ -138,15 +100,17 @@ entrez_k <- mapIds(org.Hs.eg.db, keys = ens_k, keytype = "ENSEMBL",
 sum(is.na(entrez_k))
 keep_k <- !is.na(entrez_k)
 kal_entrez <- rowsum(txi$counts[keep_k, ], group = entrez_k[keep_k])
-dim(kal_entrez)
+#write.table(kal_entrez, "input/kallisto_gene_counts.tsv", sep = "\t", quote = FALSE)
 ```
+
+The kallisto transcript FASTA contained more genes than the GTF used for featureCounts, but the extra genes have no Entrez ID, after conversion both HW3 methods have the same genes.
 
 ## Combined 24-profile matrix
 
+Only genes present in all three sources were kept. Kallisto counts are not integers, so they were rounded for DESeq2.
+
 ```{r combined-matrix}
-common <- Reduce(intersect, list(rownames(prov),
-                                 rownames(fc_entrez),
-                                 rownames(kal_entrez)))
+common <- Reduce(intersect, list(rownames(prov), rownames(fc_entrez), rownames(kal_entrez)))
 length(common)
 
 fc_part <- as.matrix(fc_entrez[common, ])
@@ -156,58 +120,329 @@ kal_part <- round(kal_entrez[common, ])
 colnames(kal_part) <- paste0(colnames(kal_part), "_kallisto")
 
 all24 <- cbind(as.matrix(prov[common, ]), fc_part, kal_part)
-dim(all24)
-colnames(all24)
-
 ```
 
+```{r meta24}
+pairs <- data.frame(
+  provided = c("GSM1275862", "GSM1275863", "GSM1275868", "GSM1275874"),
+  sample   = c("N61311_untreated", "N61311_dexamethasone",
+               "N052611_albuterol", "N061011_untreated")
+)
+pairs$featureCounts <- paste0(pairs$sample, "_featureCounts")
+pairs$kallisto      <- paste0(pairs$sample, "_kallisto")
+
+hw3_meta <- meta[pairs$provided, c("donor", "treatment_geo")]
+
+meta24 <- rbind(
+  data.frame(profile = rownames(meta), method = "provided",
+             meta[, c("donor", "treatment_geo")], row.names = NULL),
+  data.frame(profile = pairs$featureCounts, method = "featureCounts",
+             hw3_meta, row.names = NULL),
+  data.frame(profile = pairs$kallisto, method = "kallisto",
+             hw3_meta, row.names = NULL)
+)
+rownames(meta24) <- meta24$profile
+
+all(rownames(meta24) == colnames(all24))
+write.table(meta24, "input/metadata_24.tsv", sep = "\t",
+            quote = FALSE, row.names = FALSE)
+```
+
+`metadata_24.tsv` links each HW3 profile to its provided counterpart. The pairs (GSM1275862, 863, 868, 874) were identified by matching FKBP5 and CRISPLD2 counts between HW3 and the provided data. The HW3 sample `N052611_albuterol` is GSM1275868 (GEO label `Alb`).
 
 ## Agreement between quantification methods
 
-TODO (2-3 metrics: library size, number of expressed genes, top genes)
+Metrics: library size, number of detected genes, and correlation of log2 counts between methods for the same sample.
+
+```{r agreement-tables}
+ord <- as.vector(rbind(pairs$provided, pairs$featureCounts, pairs$kallisto))
+
+lib <- data.frame(
+  profile         = colnames(all24),
+  method          = meta24$method,
+  library_M       = round(colSums(all24) / 1e6, 1),
+  expressed_genes = colSums(all24 > 0),
+  row.names       = colnames(all24)
+)
+knitr::kable(lib[ord, ], row.names = FALSE,
+             caption = "Library size (millions) and detected genes (common genes)")
+
+lg <- log2(all24 + 1)
+cors <- sapply(1:4, function(i) {
+  c(provided_vs_featureCounts = cor(lg[, pairs$provided[i]], lg[, pairs$featureCounts[i]]),
+    provided_vs_kallisto      = cor(lg[, pairs$provided[i]], lg[, pairs$kallisto[i]]),
+    featureCounts_vs_kallisto = cor(lg[, pairs$featureCounts[i]], lg[, pairs$kallisto[i]]))
+})
+colnames(cors) <- pairs$sample
+knitr::kable(round(cors, 3),
+             caption = "Pearson correlation of log2(count + 1), same biological sample")
+```
+
+**Library size and detected genes.** For N61311_untreated, N61311_dexamethasone and N052611_albuterol, featureCounts has 11-13 % fewer reads than the provided matrix and kallisto 2-5 % fewer. N061011_untreated differs: 16.3 M (featureCounts) and 17.9 M (kallisto) vs 29.9 M provided. Both HW3 methods use the same FASTQ files, so the difference is in the input reads. Detected genes: kallisto > provided > featureCounts in three samples. In N061011_untreated the provided matrix is highest (19,282 vs 18,963 with kallisto).
+
+**Correlation.** Pearson r of log2 counts for the same sample is 0.957-0.979. It is highest between featureCounts and kallisto (0.978-0.979) and lowest between provided and featureCounts (0.957-0.960).
 
 ## Normalization, sample correlations and PCA
 
-TODO
+Counts were normalised with the variance stabilising transformation (VST, `blind = TRUE`, so the sample groups are not used). VST corrects for library size and reduces the dependence of variance on the mean, without it, highly expressed genes and deeper libraries would dominate correlations and PCA.
+
+```{r normalize}
+dds <- DESeqDataSetFromMatrix(countData = all24, colData = meta24, design = ~ 1)
+vsd <- vst(dds, blind = TRUE)
+mat <- assay(vsd)
+```
+
+```{r sample-correlation, fig.width=9, fig.height=8, fig.cap="Pearson correlation of VST-normalized profiles (24 profiles). Colour bars: quantification source, donor and GEO treatment label."}
+cm <- cor(mat)
+pheatmap(cm,
+         annotation_col = meta24[, c("method", "donor", "treatment_geo")],
+         main = "Sample-to-sample Pearson correlation of VST values")
+```
+
+Profiles split first by source, the 16 provided samples form one branch and the HW3 profiles the other, and within the HW3 branch featureCounts and kallisto profiles form separate groups. Within the provided samples, profiles of the same donor and the same dexamethasone response are closest. GSM1275868 (Alb) is next to 867 (Dex), and GSM1275869 (Alb_Dex) next to 866 (unteated).
+
+```{r pca-calc}
+pca <- prcomp(t(mat))
+pct <- round(100 * pca$sdev^2 / sum(pca$sdev^2), 1)
+
+pdat <- data.frame(pca$x[, 1:3], meta24)
+```
+
+```{r pca-treatment, fig.cap="PCA of the 24 VST-normalized profiles, coloured by GEO treatment label; shape shows the quantification source."}
+ggplot(pdat, aes(PC1, PC2, color = treatment_geo, shape = method)) +
+  geom_point(size = 3) +
+  labs(title = "PCA of 24 profiles, colored by treatment",
+       x = paste0("PC1 (", pct[1], "%)"), y = paste0("PC2 (", pct[2], "%)"))
+```
+
+```{r pca-donor, fig.cap="The same PCA coloured by donor."}
+ggplot(pdat, aes(PC1, PC2, color = donor, shape = method)) +
+  geom_point(size = 3) +
+  labs(title = "PCA of 24 profiles, colored by donor",
+       x = paste0("PC1 (", pct[1], "%)"), y = paste0("PC2 (", pct[2], "%)"))
+```
 
 ## Interpretation
 
-TODO (clustering, PC1/PC2 variance, outliers, effect of method, quality)
+**Clustering and variance.** PC1 explains 42.5% of the variance and separates the sources: provided on the left, kallisto in the middle, featureCounts on the right. PC2 explains 17.5% and separates samples by dexamethasone response (no response at the top, response at the bottom). Donor does not separate samples on PC1 and PC2.
+
+**Effect of the method.** The source effect is larger than the treatment effect in the combined matrix. Possible causes are different references and annotations, different quantification tools and the ID conversion; these were not tested. The dexamethasone response is present in all three sources, and each HW3 sample has a PC2 position similar to its provided counterpart.
+
+**Outliers.** No outliers. 
+
+**Quality.** Within each source the profiles are consistent and the dexamethasone response is detectable
 
 # Differential expression: dexamethasone vs control
 
 ## Biological question and design
 
-TODO
+Question: which genes differ in expression between dexamethasone-treated and untreated airway smooth muscle cells, ignoring donor?
+Model: `~ treatment`, reference level `untreated`, so log2FC = log2(Dex / untreated); positive values mean higher expression with Dex. Donor is not in the model. Samples: 4 untreated (GSM1275862, 866, 870, 874) and 4 Dex (GSM1275863, 867, 871, 875). Genes with fewer than 10 reads in total were removed.
 
 ## DESeq2
 
-TODO
+```{r deseq-setup}
+sel_samples <- rownames(meta)[meta$treatment_geo %in% c("untreated", "Dex")]
+cd <- data.frame(treatment = factor(meta[sel_samples, "treatment_geo"],
+                                    levels = c("untreated", "Dex")),
+                 donor = meta[sel_samples, "donor"],
+                 row.names = sel_samples)
+cd
+
+dds_dex <- DESeqDataSetFromMatrix(countData = prov[, sel_samples],
+                                  colData = cd, design = ~ treatment)
+dds_dex <- dds_dex[rowSums(counts(dds_dex)) >= 10, ]
+nrow(dds_dex)
+
+dds_dex <- DESeq(dds_dex)
+res <- results(dds_dex, contrast = c("treatment", "Dex", "untreated"), alpha = 0.05)
+summary(res)
+```
+
+```{r deseq-table}
+res_df <- as.data.frame(res)
+res_df$entrez <- rownames(res_df)
+res_df$symbol <- mapIds(org.Hs.eg.db, keys = res_df$entrez, keytype = "ENTREZID",
+                        column = "SYMBOL")
+
+sig <- !is.na(res_df$padj) & res_df$padj < 0.05
+res_df$group <- "NS"
+res_df$group[sig & res_df$log2FoldChange >  1] <- "Up"
+res_df$group[sig & res_df$log2FoldChange < -1] <- "Down"
+table(res_df$group)
+
+n_sig  <- sum(sig)
+n_up   <- sum(res_df$group == "Up")
+n_down <- sum(res_df$group == "Down")
+
+dir.create("tables", showWarnings = FALSE)
+write.table(res_df[order(res_df$padj), ], "tables/DESeq2_Dex_vs_untreated.tsv",
+            sep = "\t", quote = FALSE, row.names = FALSE)
+head(res_df[order(res_df$padj), c("symbol", "baseMean", "log2FoldChange", "padj")], 15)
+```
 
 ## Results and DEG criteria
 
-TODO
+A gene is called differentially expressed if its adjusted p value is below 0.05 and its absolute log2 fold change is above 1. The adjusted p value is used because 21833 genes are tested at once, and ordinary p values would give many false positives.|log2FC| > 1 threshold keeps genes with a larger effect, which is more likely to be biologically relevant.
+
+3233 genes had padj<0.05. With the fold-change threshold,976 DEGs remain, 526 upregulated and 450 downregulated. Genes with padj = NA are counted as `NS`. All results are in `tables/DESeq2_Dex_vs_untreated.tsv`.
+
+```{r lfc-hist, fig.cap="Distribution of log2 fold changes (Dex vs untreated), all tested genes. Red dashed lines: log2FC = -1 and 1."}
+hist(res_df$log2FoldChange, breaks = 100, xlab = "log2 fold change (Dex / untreated)",
+     main = "Distribution of log2 fold changes")
+abline(v = c(-1, 1), col = "red", lty = 2)
+```
+
+The distribution is centred on zero and roughly symmetric, so most genes are not changed by dexamethasone. Only a few genes lie in the tails.
 
 ## Visualizations
 
 ### Volcano plot
+
+```{r volcano, fig.cap="Volcano plot of Dex vs untreated. Red: up, blue: down. Dashed lines: thresholds."}
+vd <- res_df[!is.na(res_df$padj), ]
+ggplot(vd, aes(log2FoldChange, -log10(padj), color = group)) +
+  geom_point(size = 0.8) +
+  scale_color_manual(values = c(Down = "blue", NS = "grey70", Up = "red")) +
+  geom_vline(xintercept = c(-1, 1), linetype = "dashed") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed") +
+  labs(title = "Dexamethasone vs untreated", x = "log2 fold change",
+       y = "-log10(adjusted p value)", color = "DEG")
+```
+
+The volcano plot shows effect size (x axis) against significance (y axis) for every gene with a defined padj. DEGs are the points beyond the dashed lines. Grey points are not DEGs.
+
 ### Heatmap
+
+```{r heatmap, fig.height=8, fig.cap="Top 30 DEGs. VST values, row-scaled."}
+vsd2 <- vst(dds_dex, blind = FALSE)
+deg <- res_df[res_df$group != "NS", ]
+top_ids <- deg$entrez[order(deg$padj)][1:30]
+m2 <- assay(vsd2)[top_ids, ]
+sym <- res_df[top_ids, "symbol"]
+rownames(m2) <- ifelse(is.na(sym), top_ids, sym)
+pheatmap(m2, scale = "row", annotation_col = cd,
+         main = "Top 30 differentially expressed genes")
+```
+
+Top 30 DEGs by padj, VST values scaled per gene. Samples split by treatment, not donor, every donor is in both groups.
+
 ### Boxplots of selected genes
 
-TODO
+```{r boxplots, fig.cap="Normalized counts of selected genes. Each point is one sample, coloured by donor."}
+genes_sel <- c(CRISPLD2 = "83716", FKBP5 = "2289", KCTD12 = "115207")
+nc <- counts(dds_dex, normalized = TRUE)[genes_sel, ]
+bp <- data.frame(gene = rep(names(genes_sel), each = ncol(nc)),
+                 count = as.vector(t(nc)),
+                 treatment = rep(cd$treatment, times = length(genes_sel)),
+                 donor = rep(cd$donor, times = length(genes_sel)))
+ggplot(bp, aes(treatment, count)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_point(aes(color = donor), size = 2.5) +
+  facet_wrap(~ gene, scales = "free_y") +
+  labs(title = "Selected genes", y = "normalized count")
+```
+
+Selected genes:
+
+- **CRISPLD2** (log2FC 2.7): a glucocorticoid-responsive gene in airway smooth muscle.
+- **FKBP5** (log2FC 3.9): a glucocorticoid receptor target. it's increase shows that the Dex effect is detectable in samples.
+- **KCTD12** (log2FC -2.5): included to show a gene that decreases with Dex.
+
+Each point is one sample, boxes summarise the four samples per group. For CRISPLD2 and FKBP5 all four Dex samples have higher counts than all four untreated samples, so the effect is not driven by one donor. KCTD12 is lower with Dex.
 
 ## Limitations
 
-TODO
+- Only 4 samples per group and the model ignores donor.
+- Log2FC estimates of low-count genes are noisy, and low-count genes were removed by independent filtering.
+- Labels of four samples from two donors seem inconsistent with the data, only untreated and Dex samples were used, and these agree with the labels.
 
 # Functional enrichment analysis
 
 ## ORA (GO Biological Process)
-TODO
+
+```{r ora-setup}
+library(clusterProfiler)
+library(enrichplot)
+
+up_ids   <- res_df$entrez[res_df$group == "Up"]
+down_ids <- res_df$entrez[res_df$group == "Down"]
+universe <- res_df$entrez[!is.na(res_df$padj)]
+c(up = length(up_ids), down = length(down_ids), universe = length(universe))
+```
+DEGs are padj < 0.05 and |log2FC| > 1, tested separately for up and down. The background IS 18396 genes with a non-NA adjusted p value.
+
+```{r ora-run}
+ora <- function(ids) {
+  enrichGO(gene = ids, universe = universe, OrgDb = org.Hs.eg.db,
+           keyType = "ENTREZID", ont = "BP", pAdjustMethod = "BH",
+           pvalueCutoff = 0.05, qvalueCutoff = 0.05, readable = TRUE)
+}
+ego_up   <- ora(up_ids)
+ego_down <- ora(down_ids)
+n_ora_up   <- sum(ego_up@result$p.adjust < 0.05)
+n_ora_down <- sum(ego_down@result$p.adjust < 0.05)
+
+write.table(subset(ego_up@result, p.adjust < 0.05), "tables/ORA_GO_BP_up.tsv", sep = "\t", quote = FALSE, row.names = FALSE)
+write.table(subset(ego_down@result, p.adjust < 0.05), "tables/ORA_GO_BP_down.tsv", sep = "\t", quote = FALSE, row.names = FALSE)
+```
+
+90 GO BP terms were enriched among the 526 upregulated genes and 80 among the 450 downregulated genes (tables in `tables/ORA_GO_BP_up.tsv` and `tables/ORA_GO_BP_down.tsv`).
+
+```{r ora-dotplots, fig.height=7, fig.cap="GO BP ORA, upregulated genes (15 terms with the smallest adjusted p). x axis: fraction of the DEGs in the term; dot size: number of genes; colour: adjusted p."}
+dotplot(ego_up, showCategory = 15) + ggtitle("GO BP: upregulated by Dex")
+```
+
+```{r ora-dotplot-down, fig.height=7, fig.cap="GO BP ORA, downregulated genes (15 terms with the smallest adjusted p)."}
+dotplot(ego_down, showCategory = 15) + ggtitle("GO BP: downregulated by Dex")
+```
+
+```{r ora-emap, fig.height=7, fig.cap="Enrichment map of GO BP terms enriched among upregulated genes. Connected terms share genes."}
+emapplot(pairwise_termsim(ego_up), showCategory = 25)
+```
+The map shows the 25 most significant upregulated GO terms.Terms that share genes are connected.
+Upregulated and downregulated genes are associated with different processes. Upregulated genes are enriched for extracellular matrix organisation, muscle system process, response to peptide hormone and negative regulation of cell proliferation and migration. Downregulated genes are enriched for G protein coupled receptor signalling, blood vessel development and angiogenesis and positive regulation of cell migration. Some upregulated terms have adjusted p close to 0.05, so they are moderate results.
 
 ## GSEA (MSigDB Hallmark)
-TODO
+
+Genes were ranked by the DESeq2 Wald statistic. It takes into account both the size and the reliability of a change. All genes with a statistic were used, so no DEG cutoff is needed. Positive NES: the set is enriched among genes higher with Dex, negative NES: among genes lower with Dex.
+
+```{r gsea-run}
+library(msigdbr)
+hallmark <- msigdbr(species = "Homo sapiens", collection = "H")
+term2gene <- data.frame(term = hallmark$gs_name, gene = as.character(hallmark$ncbi_gene))
+
+rk <- res_df[!is.na(res_df$stat), ]
+geneList <- sort(setNames(rk$stat, rk$entrez), decreasing = TRUE)
+
+set.seed(1)
+gsea <- GSEA(geneList, TERM2GENE = term2gene, pvalueCutoff = 0.05,
+             minGSSize = 10, maxGSSize = 500, seed = TRUE)
+gsea_df <- as.data.frame(gsea)
+knitr::kable(gsea_df[order(gsea_df$NES), c("ID", "NES", "p.adjust")], row.names = FALSE,
+             caption = "Significant Hallmark gene sets")
+
+write.table(gsea_df, "tables/GSEA_Hallmark.tsv", sep = "\t", quote = FALSE, row.names = FALSE)
+```
+
+The ranked list has 21833 genes. 20 Hallmark sets were significant: 18 positive and 2 negative.
+
+```{r gsea-dotplot, fig.height=7, fig.cap="Hallmark GSEA: activated (positive NES) and suppressed (negative NES) gene sets. x axis: GeneRatio; colour: adjusted p."}
+dotplot(gsea, showCategory = 15, split = ".sign") + facet_grid(. ~ .sign)
+```
+
+The plot shows the top Hallmark sets split into activated (positive NES) and suppressed (negative NES).
+
+```{r gsea-curves, fig.height=6, fig.cap="GSEA curves: TNFA_SIGNALING_VIA_NFKB (positive NES) and E2F_TARGETS (negative NES). Vertical lines: set genes in the ranked list; bottom: Wald statistic."}
+ids <- match(c("HALLMARK_TNFA_SIGNALING_VIA_NFKB", "HALLMARK_E2F_TARGETS"),
+             gsea@result$ID)
+gseaplot2(gsea, geneSetID = ids, title = "Selected Hallmark gene sets")
+```
+
+The strongest positive sets are ADIPOGENESIS (NES 2.21), ANDROGEN_RESPONSE (1.95), TNFA_SIGNALING_VIA_NFKB (1.93), OXIDATIVE_PHOSPHORYLATION (1.80) and XENOBIOTIC_METABOLISM (1.75). Only E2F_TARGETS (-1.40) and P53_PATHWAY (-1.38) are negative.
+
+In the curves, the genes of TNFA_SIGNALING_VIA_NFKB are concentrated at the top of the ranked list (higher with Dex). The genes of E2F_TARGETS are at the bottom (lower with Dex), but the effect is weaker. E2F targets are cell cycle genes, which fits the negative regulation of proliferation in ORA, but MYC_TARGETS_V1 and MITOTIC_SPINDLE are positive, so the picture is mixed.
 
 ## ORA vs GSEA
-TODO
 
+Both methods show dexamethasone effect on cell proliferation. ORA finds negative regulation of proliferation among upregulated genes, GSEA shows a negative NES for E2F_TARGETS. Cell migration, angiogenesis and GPCR signalling are found only in ORA. ADIPOGENESIS and OXIDATIVE_PHOSPHORYLATION appear only in GSEA.
